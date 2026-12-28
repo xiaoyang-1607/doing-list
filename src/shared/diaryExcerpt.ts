@@ -160,23 +160,15 @@ export function updateTaskExcerptRange(
   }
 
   const previousChangeEnd = previousContent.length - sharedSuffix
-  const nextChangeEnd = nextContent.length - sharedSuffix
   const delta = nextContent.length - previousContent.length
   const { start, end } = taskExcerptRange
 
-  if (previousChangeEnd === changeStart) {
-    if (changeStart < start) return { start: start + delta, end: end + delta }
-    if (changeStart > end) return taskExcerptRange
-    return { start, end: end + delta }
-  }
-
-  const mapBoundary = (position: number): number => {
-    if (position <= changeStart) return position
-    if (position >= previousChangeEnd) return position + delta
-    return nextChangeEnd
-  }
-  const nextRange = { start: mapBoundary(start), end: mapBoundary(end) }
-  return nextRange.end > nextRange.start ? nextRange : null
+  if (previousChangeEnd <= start) return { start: start + delta, end: end + delta }
+  if (changeStart >= end) return taskExcerptRange
+  // 边界被跨越或整个摘录被替换时，保留当前文本并停止自动替换。
+  if (changeStart < start || previousChangeEnd > end) return null
+  if (changeStart === start && previousChangeEnd === end) return null
+  return { start, end: end + delta }
 }
 
 export function diaryContentForDisplay(text: string): string {

@@ -306,11 +306,6 @@ export const diaryRepo = {
       .prepare(`SELECT * FROM diaries WHERE date=?`)
       .get(date) as Diary | undefined
   },
-  getBetween(start: string, end: string): Diary[] {
-    return getDb()
-      .prepare(`SELECT * FROM diaries WHERE date >= ? AND date <= ? ORDER BY date ASC`)
-      .all(start, end) as Diary[]
-  },
   upsert(input: DiaryUpsertInput): Diary {
     const d = getDb()
     const now = new Date().toISOString()

@@ -194,12 +194,6 @@ app.whenReady().then(() => {
 
   ipcHandle('diaries:list', () => diaryRepo.list())
   ipcHandle('diaries:getByDate', (_e, date: unknown) => diaryRepo.getByDate(ymdDate(date)))
-  ipcHandle('diaries:getBetween', (_e, start: unknown, end: unknown) => {
-    const from = ymdDate(start, '开始日期')
-    const to = ymdDate(end, '结束日期')
-    if (from > to) throw new Error('开始日期不能晚于结束日期')
-    return diaryRepo.getBetween(from, to)
-  })
   ipcHandle('diaries:upsert', (_e, input: unknown) => diaryRepo.upsert(diaryUpsertInput(input)))
   ipcHandle('diaries:delete', (_e, id: unknown) => diaryRepo.delete(positiveInt(id, '日记 ID')))
   ipcHandle('diaries:tasksForDay', (_e, date: unknown) => getTasksForDiaryHint(ymdDate(date)))
@@ -314,25 +308,6 @@ app.whenReady().then(() => {
     return openAiChat(cfg, [
       { role: 'system', content: system },
       { role: 'user', content: user }
-    ])
-  })
-
-  ipcHandle('ai:reviewPeriod', async (_e, rawStart: unknown, rawEnd: unknown) => {
-    const start = ymdDate(rawStart, '开始日期')
-    const end = ymdDate(rawEnd, '结束日期')
-    if (start > end) throw new Error('开始日期不能晚于结束日期')
-    const cfg = getPrivateAiConfig()
-    if (!cfg.apiKey) throw new Error('请先在设置中配置 AI 的 API Key')
-    const diaries = diaryRepo.getBetween(start, end)
-    if (!diaries.length) throw new Error('该时间段内没有日记内容')
-    const blob = diaries
-      .map((d) => `【${d.date}】${d.title}\n${diaryContentForDisplay(d.content)}`)
-      .join('\n\n---\n\n')
-    const system =
-      '你是心理咨询师兼效率顾问。阅读用户在这段时间的日记，用温暖、专业的中文总结：最近活动与主题、情绪与心理状态、1～3 条温和建议。控制在 400 字内。'
-    return openAiChat(cfg, [
-      { role: 'system', content: system },
-      { role: 'user', content: `以下是指定日期范围内的日记：\n\n${blob}` }
     ])
   })
 

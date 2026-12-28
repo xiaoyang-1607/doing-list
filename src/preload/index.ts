@@ -72,7 +72,6 @@ const api = {
   diaries: {
     list: () => invoke<Diary[]>('diaries:list'),
     getByDate: (date: string) => invoke<Diary | undefined>('diaries:getByDate', date),
-    getBetween: (start: string, end: string) => invoke<Diary[]>('diaries:getBetween', start, end),
     upsert: (input: DiaryUpsertInput) => invoke<Diary>('diaries:upsert', input),
     delete: (id: number) => invoke<boolean>('diaries:delete', id),
     tasksForDay: (date: string) => invoke<DiaryTaskHint[]>('diaries:tasksForDay', date),
@@ -89,8 +88,7 @@ const api = {
   },
 
   ai: {
-    analyzeTask: (taskId: number) => invoke<string>('ai:analyzeTask', taskId),
-    reviewPeriod: (start: string, end: string) => invoke<string>('ai:reviewPeriod', start, end)
+    analyzeTask: (taskId: number) => invoke<string>('ai:analyzeTask', taskId)
   }
 }
 

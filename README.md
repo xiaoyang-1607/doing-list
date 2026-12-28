@@ -4,18 +4,18 @@
 [![CodeQL](https://github.com/xiaoyang-1607/doing-list/actions/workflows/codeql.yml/badge.svg)](https://github.com/xiaoyang-1607/doing-list/actions/workflows/codeql.yml)
 [![Latest release](https://img.shields.io/github/v/release/xiaoyang-1607/doing-list)](https://github.com/xiaoyang-1607/doing-list/releases/latest)
 
-Doing List 是一款面向 Windows 的本地任务与日记桌面应用。它把待办、分类、每日感悟和复盘放在一个轻量界面里；除用户主动使用 AI 功能外，业务数据不会上传到云端。
+Doing List 是一款面向 Windows 的本地任务与日记桌面应用，用于管理待办、组织分类、记录感悟和撰写日记。
 
-最新稳定版：[v0.1.5](https://github.com/xiaoyang-1607/doing-list/releases/tag/v0.1.5)。版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+最新稳定版见 [GitHub Releases](https://github.com/xiaoyang-1607/doing-list/releases/latest)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 功能
 
 - 任务：创建、编辑、删除、分类，并在“未开始 / 进行中 / 已完成”之间流转
-- 筛选：组合使用任务状态与分类筛选
+- 查找：按标题、描述或分类搜索任务，并叠加状态和分类筛选
 - 感悟时间轴：为任务记录按日期组织的感悟
-- 日记：自动保存、导入当天任务摘要、导出单篇或全部 Markdown
+- 日记：自动保存，支持 `Ctrl+S` 手动保存，在正文中引入当天任务摘录，导出单篇或全部 Markdown
 - 附件：为任务添加本地图片，删除任务或移除图片后清理无引用副本
-- AI（可选）：连接 OpenAI 兼容接口，进行任务分析和周/月复盘
+- AI 任务分析（可选）：根据单项任务的描述与感悟生成下一步建议
 - 更新：安装版可从 GitHub Releases 检查新版本
 
 ## 下载与安装
@@ -27,7 +27,7 @@ Doing List 是一款面向 Windows 的本地任务与日记桌面应用。它把
 从 v0.1.3 起，每个 Release 都会附带 `SHA256SUMS.txt`。下载该文件后，使用 PowerShell 计算安装包校验值，并与清单中的对应行比较：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Doing-List-Setup-0.1.5.exe
+Get-FileHash -Algorithm SHA256 .\Doing-List-Setup-0.1.6.exe
 ```
 
 请勿使用 v0.1.0，该版本存在已知启动问题。推荐始终安装最新 Release。
@@ -43,7 +43,7 @@ Get-FileHash -Algorithm SHA256 .\Doing-List-Setup-0.1.5.exe
 
 - 备份：退出应用后复制整个 `%APPDATA%\doing-list\` 目录。
 - 卸载：卸载程序不会自动删除上述个人数据；需要彻底移除时请先备份，再手动删除目录。
-- AI：只有主动调用 AI 功能时，相关任务或日记内容才会发送到你配置的服务商。请先阅读该服务商的隐私政策。
+- AI 任务分析：主动发起分析时，所选任务的信息与感悟会发送给你配置的服务商。日记保存在本地。
 - API Key：当前源码使用 Electron `safeStorage` 加密后再保存；渲染页面无法直接读取已保存的明文密钥。若系统不支持安全存储，应用会拒绝保存密钥。
 - 网络：非本机 AI 服务地址必须使用 HTTPS；`localhost`/`127.0.0.1` 可使用 HTTP。
 - 桌面隔离：窗口启用了渲染进程沙箱、上下文隔离、禁用 Node.js 集成，并限制 IPC 输入和附件路径。

@@ -23,7 +23,13 @@ const title = ref('')
 const content = ref('')
 const taskExcerptRange = ref<TaskExcerptRange | null>(null)
 const saving = ref(false)
-const loadingDay = ref(false)
+const loadingDay = ref(true)
+const switchingDay = ref(false)
+const dayLoadFailed = ref(false)
+const importing = ref(false)
+const exporting = ref(false)
+const saveFailed = ref(false)
+const bodyEditor = ref<HTMLTextAreaElement | null>(null)
 const persistedTitle = ref('')
 const persistedContent = ref('')
 const serializedContent = computed(() =>
@@ -32,29 +38,36 @@ const serializedContent = computed(() =>
 const dirty = computed(
   () => title.value !== persistedTitle.value || serializedContent.value !== persistedContent.value
 )
+const editorUnavailable = computed(() =>
+  loadingDay.value || switchingDay.value || dayLoadFailed.value || exporting.value
+)
+const saveStatus = computed(() => {
+  if (loadingDay.value) return '正在加载…'
+  if (dayLoadFailed.value) return '加载失败'
+  if (saving.value) return '正在保存…'
+  if (saveFailed.value) return '保存失败，可重试'
+  if (dirty.value) return '等待自动保存…'
+  return diaries.value.some((diary) => diary.date === selectedDate.value) ? '已保存' : '新日记'
+})
 let autoSaveTimer: number | undefined
-let loadGeneration = 0
+let importGeneration = 0
 let saveInFlight: Promise<boolean> | null = null
-
-const aiStart = ref('')
-const aiEnd = ref('')
-const aiLoading = ref(false)
-const aiText = ref('')
 
 async function loadList() {
   try {
-    diaries.value = await window.api.diaries.list()
+    const entries = await window.api.diaries.list()
+    const merged = new Map(entries.map((diary) => [diary.date, diary]))
+    for (const diary of diaries.value) merged.set(diary.date, diary)
+    diaries.value = [...merged.values()].sort((a, b) => b.date.localeCompare(a.date))
   } catch (e) {
     showToast(`加载日记列表失败：${msgFromCatch(e)}`, 'error')
   }
 }
 
 async function loadDay(date = selectedDate.value): Promise<boolean> {
-  const generation = ++loadGeneration
   loadingDay.value = true
   try {
     const d = await window.api.diaries.getByDate(date)
-    if (generation !== loadGeneration || date !== selectedDate.value) return false
     const storedContent = d?.content ?? ''
     const parsed = parseDiaryContent(storedContent)
     title.value = d?.title ?? ''
@@ -62,28 +75,33 @@ async function loadDay(date = selectedDate.value): Promise<boolean> {
     taskExcerptRange.value = parsed.taskExcerptRange
     persistedTitle.value = title.value
     persistedContent.value = serializeVisibleDiaryContent(parsed.content, parsed.taskExcerptRange)
+    dayLoadFailed.value = false
+    saveFailed.value = false
     return true
   } catch (e) {
-    if (generation === loadGeneration) showToast(`加载日记失败：${msgFromCatch(e)}`, 'error')
+    showToast(`加载日记失败：${msgFromCatch(e)}`, 'error')
     return false
   } finally {
-    if (generation === loadGeneration) loadingDay.value = false
+    loadingDay.value = false
   }
 }
 
-onMounted(async () => {
-  await loadList()
-  aiEnd.value = today
-  const w = new Date()
-  w.setDate(w.getDate() - 6)
-  aiStart.value = formatLocalDateYmd(w)
-  await loadDay()
+async function reloadDay() {
+  dayLoadFailed.value = !(await loadDay())
+}
+
+onMounted(() => {
+  void loadList()
+  void reloadDay()
 })
 
 async function persistCurrent(showSuccess: boolean): Promise<boolean> {
   if (autoSaveTimer !== undefined) window.clearTimeout(autoSaveTimer)
   autoSaveTimer = undefined
-  if (saveInFlight) await saveInFlight
+  if (saveInFlight) {
+    const saved = await saveInFlight
+    return saved && (!dirty.value || (await persistCurrent(showSuccess)))
+  }
   if (!dirty.value) {
     if (showSuccess) showToast('当前内容已保存', 'info')
     return true
@@ -94,17 +112,20 @@ async function persistCurrent(showSuccess: boolean): Promise<boolean> {
     content: serializedContent.value
   }
   saving.value = true
+  saveFailed.value = false
   const operation = (async () => {
     try {
-      await window.api.diaries.upsert(toPlain(snapshot))
+      const saved = await window.api.diaries.upsert(toPlain(snapshot))
       if (selectedDate.value === snapshot.date) {
         persistedTitle.value = snapshot.title
         persistedContent.value = snapshot.content
       }
-      await loadList()
+      diaries.value = [saved, ...diaries.value.filter((diary) => diary.date !== saved.date)]
+        .sort((a, b) => b.date.localeCompare(a.date))
       if (showSuccess) showToast('日记已保存', 'success')
       return true
     } catch (e) {
+      saveFailed.value = true
       showToast(`保存失败：${msgFromCatch(e)}`, 'error')
       return false
     } finally {
@@ -118,6 +139,7 @@ async function persistCurrent(showSuccess: boolean): Promise<boolean> {
 }
 
 async function saveDiary() {
+  if (editorUnavailable.value || saving.value) return
   await persistCurrent(true)
 }
 
@@ -129,48 +151,71 @@ function scheduleAutoSave() {
   }, 1_000)
 }
 
-watch(title, scheduleAutoSave)
-watch(content, (nextContent, previousContent) => {
-  if (loadingDay.value) return
-  taskExcerptRange.value = updateTaskExcerptRange(
-    previousContent,
-    nextContent,
-    taskExcerptRange.value
-  )
-  scheduleAutoSave()
-}, { flush: 'sync' })
+watch(title, scheduleAutoSave, { flush: 'sync' })
+const editableContent = computed({
+  get: () => content.value,
+  set(nextContent: string) {
+    if (editorUnavailable.value) return
+    taskExcerptRange.value = updateTaskExcerptRange(content.value, nextContent, taskExcerptRange.value)
+    content.value = nextContent
+    scheduleAutoSave()
+  }
+})
 
 async function switchDate(date: string) {
-  if (!date || date === selectedDate.value) return
-  const saved = await persistCurrent(false)
-  if (!saved && dirty.value && !confirm('当前日记自动保存失败，仍要切换日期吗？')) return
-  const previousDate = selectedDate.value
-  selectedDate.value = date
-  if (!(await loadDay(date))) selectedDate.value = previousDate
+  if (!date || date === selectedDate.value || loadingDay.value || switchingDay.value || exporting.value) return
+  switchingDay.value = true
+  importGeneration++
+  importing.value = false
+  try {
+    const saved = await persistCurrent(false)
+    if (!saved && dirty.value && !confirm('当前日记保存失败，仍要切换日期吗？')) return
+    if (await loadDay(date)) selectedDate.value = date
+  } finally {
+    switchingDay.value = false
+  }
 }
 
 function onDateInput(event: Event) {
-  const date = (event.target as HTMLInputElement).value
+  const input = event.target as HTMLInputElement
+  const date = input.value
+  input.value = selectedDate.value
   void switchDate(date)
 }
 
 onBeforeRouteLeave(async () => {
-  const saved = await persistCurrent(false)
-  return saved || !dirty.value || confirm('当前日记保存失败，仍要离开吗？')
+  if (switchingDay.value || exporting.value) return false
+  switchingDay.value = true
+  try {
+    const saved = await persistCurrent(false)
+    const leaving = saved || !dirty.value || confirm('当前日记保存失败，仍要离开吗？')
+    if (leaving) importGeneration++
+    return leaving
+  } finally {
+    switchingDay.value = false
+  }
 })
 
 onBeforeUnmount(() => {
+  importGeneration++
   if (autoSaveTimer !== undefined) window.clearTimeout(autoSaveTimer)
 })
 
 async function importTasks() {
+  if (editorUnavailable.value || importing.value) return
+  const date = selectedDate.value
+  const request = ++importGeneration
+  importing.value = true
   let hints: DiaryTaskHint[]
   try {
-    hints = await window.api.diaries.tasksForDay(selectedDate.value)
+    hints = await window.api.diaries.tasksForDay(date)
   } catch (e) {
-    showToast(`读取任务失败：${msgFromCatch(e)}`, 'error')
+    if (request === importGeneration) showToast(`读取任务失败：${msgFromCatch(e)}`, 'error')
     return
+  } finally {
+    if (request === importGeneration) importing.value = false
   }
+  if (request !== importGeneration || editorUnavailable.value) return
   if (!hints.length) {
     showToast('该日暂无可引入的任务', 'info')
     return
@@ -180,10 +225,12 @@ async function importTasks() {
   const updated = replaceTaskExcerpt(
     content.value,
     taskExcerptRange.value,
-    buildTaskExcerpt(selectedDate.value, hints)
+    buildTaskExcerpt(date, hints)
   )
   content.value = updated.content
   taskExcerptRange.value = updated.taskExcerptRange
+  scheduleAutoSave()
+  bodyEditor.value?.focus()
   if (hasUnboundedLegacyBlock) {
     showToast('检测到无结束边界的旧版摘录；为保护正文已保留，请手动删除旧块一次', 'info', 7_000)
   } else {
@@ -191,175 +238,82 @@ async function importTasks() {
   }
 }
 
-async function exportCurrentDiary() {
+async function exportDiary(mode: 'one' | 'all') {
+  if (editorUnavailable.value || exporting.value) return
+  exporting.value = true
   try {
-    const r = await window.api.diaries.exportToFile({
-      mode: 'one',
-      date: selectedDate.value,
-      title: title.value,
-      content: content.value
-    })
-    if ('canceled' in r && r.canceled) return
-    if ('ok' in r && r.ok) showToast('本篇日记已导出', 'success')
+    if (mode === 'all' && !(await persistCurrent(false))) return
+    const result = await window.api.diaries.exportToFile(
+      mode === 'one'
+        ? { mode, date: selectedDate.value, title: title.value, content: serializedContent.value }
+        : { mode }
+    )
+    if ('ok' in result) showToast(mode === 'one' ? '本篇日记已导出' : '全部日记已导出', 'success')
   } catch (e) {
     showToast(`导出失败：${msgFromCatch(e)}`, 'error')
-  }
-}
-
-async function exportAllDiaries() {
-  try {
-    const r = await window.api.diaries.exportToFile({ mode: 'all' })
-    if ('canceled' in r && r.canceled) return
-    if ('ok' in r && r.ok) showToast('全部日记已导出', 'success')
-  } catch (e) {
-    showToast(`导出失败：${msgFromCatch(e)}`, 'error')
-  }
-}
-
-async function runReview() {
-  if (!aiStart.value || !aiEnd.value) return
-  aiLoading.value = true
-  aiText.value = ''
-  try {
-    aiText.value = await window.api.ai.reviewPeriod(aiStart.value, aiEnd.value)
-  } catch (e) {
-    aiText.value = `错误：${msgFromCatch(e)}`
   } finally {
-    aiLoading.value = false
+    exporting.value = false
   }
-}
-
-function pickDate(d: string) {
-  void switchDate(d)
 }
 </script>
 
 <template>
-  <div class="flex h-full">
-    <aside class="w-72 shrink-0 overflow-y-auto border-r border-surface-border bg-surface/50 px-3 py-4">
-      <h2 class="mb-3 px-2 text-sm font-semibold uppercase tracking-wider text-slate-500">时间线</h2>
-      <div v-if="!diaries.length" class="px-2 text-sm text-slate-600">暂无日记</div>
-      <button
-        v-for="d in diaries"
-        :key="d.id"
-        type="button"
-        class="mb-1 flex w-full flex-col rounded-lg px-3 py-2 text-left text-sm transition"
-        :class="
-          selectedDate === d.date ? 'bg-accent/20 text-white' : 'text-slate-400 hover:bg-white/5'
-        "
-        @click="pickDate(d.date)"
-      >
-        <span class="font-medium">{{ d.date }}</span>
-        <span class="truncate text-xs text-slate-500">{{ d.title || '（无标题）' }}</span>
-      </button>
-    </aside>
+  <section class="flex h-full flex-col" @keydown.ctrl.s.prevent="saveDiary" @keydown.meta.s.prevent="saveDiary">
+    <header class="workspace-header">
+      <h2 class="workspace-title">日记</h2>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" class="ui-button" :disabled="editorUnavailable || exporting" @click="exportDiary('one')">导出本篇</button>
+        <button type="button" class="ui-button" :disabled="editorUnavailable || exporting || (!diaries.length && !dirty)" @click="exportDiary('all')">导出全部</button>
+      </div>
+    </header>
 
-    <div class="flex min-w-0 flex-1 flex-col">
-      <header class="shrink-0 border-b border-surface-border px-6 py-4">
-        <h2 class="text-xl font-semibold text-white">日记与复盘</h2>
-        <p class="text-sm text-slate-500">按日书写，可一键插入所选日期对应的任务摘录</p>
-      </header>
+    <div class="flex min-h-0 flex-1">
+      <aside class="w-40 shrink-0 overflow-y-auto border-r border-surface-border bg-surface/50 p-3 xl:w-56" aria-label="日记时间线">
+        <h3 class="px-2 pb-3 pt-2 text-sm font-semibold text-slate-300">时间线</h3>
+        <p v-if="!diaries.length" class="px-2 text-sm text-slate-400">暂无日记</p>
+        <button
+          v-for="diary in diaries"
+          :key="diary.id"
+          type="button"
+          class="mb-1 flex w-full min-w-0 flex-col rounded-lg border border-transparent px-3 py-2.5 text-left transition hover:bg-white/5 disabled:opacity-60"
+          :class="selectedDate === diary.date ? 'border-accent/30 bg-accent/15 text-white' : 'text-slate-300'"
+          :aria-current="selectedDate === diary.date ? 'date' : undefined"
+          :disabled="loadingDay || switchingDay || exporting"
+          @click="switchDate(diary.date)"
+        >
+          <time class="text-xs tabular-nums text-slate-400" :datetime="diary.date">{{ diary.date }}</time>
+          <span class="w-full truncate text-sm font-medium" :title="diary.title">{{ diary.title || '无标题' }}</span>
+        </button>
+      </aside>
 
-      <div class="flex-1 overflow-y-auto px-6 py-6 space-y-6">
-        <div class="flex flex-wrap items-end gap-4">
-          <div>
-            <label class="mb-1 block text-xs text-slate-500">日期</label>
-            <input
-              :value="selectedDate"
-              type="date"
-              class="rounded-lg border border-surface-border bg-surface px-3 py-2 text-white outline-none focus:border-accent"
-              @change="onDateInput"
-            />
-          </div>
-          <button
-            type="button"
-            class="rounded-lg border border-surface-border px-4 py-2 text-sm hover:bg-white/5"
-            @click="importTasks"
-          >
-            引入任务摘录
-          </button>
-          <button
-            type="button"
-            class="rounded-lg border border-surface-border px-4 py-2 text-sm hover:bg-white/5"
-            @click="exportCurrentDiary"
-          >
-            导出本篇
-          </button>
-          <button
-            type="button"
-            class="rounded-lg border border-surface-border px-4 py-2 text-sm hover:bg-white/5"
-            @click="exportAllDiaries"
-          >
-            导出全部
-          </button>
-          <button
-            type="button"
-            class="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-blue-600 disabled:opacity-50"
-            :disabled="saving"
-            @click="saveDiary"
-          >
-            {{ saving ? '保存中…' : '保存日记' }}
-          </button>
-          <span class="text-xs" :class="dirty ? 'text-amber-400' : 'text-slate-600'">
-            {{ dirty ? '等待自动保存…' : '已保存' }}
-          </span>
-        </div>
-
-        <div>
-          <label class="mb-1 block text-xs text-slate-500">标题</label>
-          <input
-            v-model="title"
-            class="w-full max-w-xl rounded-lg border border-surface-border bg-surface px-3 py-2 text-white outline-none focus:border-accent"
-            placeholder="可选"
-          />
-        </div>
-        <div>
-          <label class="mb-1 block text-xs text-slate-500">正文</label>
-          <textarea
-            v-model="content"
-            rows="14"
-            class="w-full resize-none rounded-lg border border-surface-border bg-surface px-3 py-3 font-mono text-sm leading-relaxed text-slate-200 outline-none focus:border-accent"
-            placeholder="记录今天…"
-          />
-        </div>
-
-        <section class="rounded-xl border border-surface-border bg-surface-card/60 p-5">
-          <h3 class="mb-3 text-sm font-semibold text-white">AI 周 / 月复盘</h3>
-          <p class="mb-4 text-xs text-slate-500">汇总区间内日记并由模型简要复盘。</p>
-          <div class="mb-4 flex flex-wrap items-end gap-3">
-            <div>
-              <label class="mb-1 block text-xs text-slate-500">开始日期</label>
-              <input
-                v-model="aiStart"
-                type="date"
-                class="rounded-lg border border-surface-border bg-surface px-3 py-2 text-white outline-none focus:border-accent"
-              />
-            </div>
-            <div>
-              <label class="mb-1 block text-xs text-slate-500">结束日期</label>
-              <input
-                v-model="aiEnd"
-                type="date"
-                class="rounded-lg border border-surface-border bg-surface px-3 py-2 text-white outline-none focus:border-accent"
-              />
-            </div>
-            <button
-              type="button"
-              class="rounded-lg bg-white/10 px-4 py-2 text-sm hover:bg-white/15 disabled:opacity-50"
-              :disabled="aiLoading"
-              @click="runReview"
-            >
-              {{ aiLoading ? '分析中…' : '开始分析' }}
+      <div class="flex min-w-0 flex-1 flex-col overflow-y-auto p-4 xl:p-6">
+        <div class="workspace-panel mx-auto flex min-h-[400px] w-full max-w-5xl flex-1 flex-col">
+          <div class="flex flex-wrap items-center gap-2 border-b border-surface-border px-4 py-3 xl:px-5">
+            <label class="sr-only" for="diary-date">日记日期</label>
+            <input id="diary-date" :value="selectedDate" type="date" class="ui-field" :disabled="loadingDay || switchingDay || exporting" @change="onDateInput" />
+            <button type="button" class="ui-button" :disabled="selectedDate === today || loadingDay || switchingDay || exporting" @click="switchDate(today)">今天</button>
+            <button type="button" class="ui-button ml-auto" :disabled="editorUnavailable || importing" @click="importTasks">
+              {{ importing ? '正在引入…' : '引入任务摘录' }}
             </button>
           </div>
-          <div
-            v-if="aiText"
-            class="whitespace-pre-wrap rounded-lg bg-black/30 p-4 text-sm leading-relaxed text-slate-300"
-          >
-            {{ aiText }}
+
+          <div v-if="dayLoadFailed && !loadingDay" class="flex flex-1 flex-col items-center justify-center gap-3 p-5 text-slate-300">
+            <p>无法加载这篇日记</p>
+            <button type="button" class="ui-button" :disabled="switchingDay" @click="reloadDay">重新加载</button>
           </div>
-        </section>
+          <div v-else class="flex min-h-0 flex-1 flex-col px-4 pt-4 xl:px-5" :aria-busy="loadingDay">
+            <label class="sr-only" for="diary-title">标题</label>
+            <input id="diary-title" v-model="title" class="w-full rounded-md bg-transparent px-2 py-2 text-xl font-semibold text-white placeholder:text-slate-400" :disabled="editorUnavailable" placeholder="日记标题（可选）" />
+            <label class="sr-only" for="diary-body">正文</label>
+            <textarea id="diary-body" ref="bodyEditor" v-model="editableContent" class="mt-2 min-h-48 w-full flex-1 resize-none rounded-md bg-transparent px-2 py-3 text-base leading-8 text-slate-100 placeholder:text-slate-400" :disabled="editorUnavailable" placeholder="写下今天的经历或想法…" />
+          </div>
+
+          <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-surface-border px-4 py-3 xl:px-5">
+            <span role="status" class="text-sm" :class="saveFailed || dayLoadFailed ? 'text-rose-300' : dirty ? 'text-amber-300' : 'text-slate-400'">{{ saveStatus }}</span>
+            <button type="button" class="ui-button ui-button-primary" :disabled="editorUnavailable || saving || !dirty" aria-keyshortcuts="Control+S Meta+S" title="保存日记（Ctrl+S）" @click="saveDiary">保存日记</button>
+          </footer>
+        </div>
       </div>
     </div>
-  </div>
+  </section>
 </template>

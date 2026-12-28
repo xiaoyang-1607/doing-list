@@ -52,7 +52,7 @@ describe('diary task excerpts', () => {
     assert.equal(stripImportedTaskBlock(legacy), legacy)
   })
 
-  it('returns marker-free content for display, export, and AI review', () => {
+  it('returns marker-free content for display and export', () => {
     const excerpt = buildTaskExcerpt('2026-08-02', [hint])
     const stored = serializeDiaryContent('今日感想', excerpt)
     const visible = diaryContentForDisplay(stored)
@@ -96,11 +96,22 @@ describe('diary task excerpts', () => {
     const beforeRange = updateTaskExcerptRange(original, before, originalRange)
     assert.deepEqual(beforeRange, { start: 6, end: 10 })
 
-    const inside = before.replace('任务摘录', '任务摘录已编辑')
+    const inside = before.replace('任务摘录', '任务已编辑摘录')
     const insideRange = updateTaskExcerptRange(before, inside, beforeRange)
-    assert.equal(inside.slice(insideRange?.start, insideRange?.end), '任务摘录已编辑')
+    assert.equal(inside.slice(insideRange?.start, insideRange?.end), '任务已编辑摘录')
 
     const after = `${inside}补充`
     assert.deepEqual(updateTaskExcerptRange(inside, after, insideRange), insideRange)
+  })
+
+  it('preserves text typed immediately after the excerpt during reimport', () => {
+    const previous = '正文\n\n任务摘录'
+    const next = `${previous}\n\n我今天的感想`
+    const range = updateTaskExcerptRange(previous, next, { start: 4, end: 8 })
+    assert.equal(replaceTaskExcerpt(next, range, '新摘录').content, '正文\n\n新摘录\n\n我今天的感想')
+  })
+
+  it('stops tracking an excerpt after a selection spanning its boundary is replaced', () => {
+    assert.equal(updateTaskExcerptRange('正文\n\n摘录', '我重写了日记', { start: 4, end: 6 }), null)
   })
 })

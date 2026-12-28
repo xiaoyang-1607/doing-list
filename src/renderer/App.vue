@@ -7,7 +7,7 @@ import ToastHost from './components/ToastHost.vue'
 <template>
   <div class="flex h-full overflow-hidden">
     <AppSidebar />
-    <main class="min-w-0 flex-1 overflow-hidden bg-[#0b0f14]">
+    <main class="min-w-0 flex-1 overflow-hidden bg-[#0c1119]">
       <RouterView />
     </main>
     <ToastHost />
